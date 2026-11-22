@@ -157,6 +157,15 @@ RemoveConfirmScreen > Vertical {
     margin: 0 0 1 0;
 }
 
+.field-hint {
+    color: $text-muted;
+    margin: 0 2;
+}
+
+.field-hint.-error {
+    color: $error;
+}
+
 .ssh-test-result {
     height: 1;
     margin: 0 2;

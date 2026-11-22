@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from textual.validation import ValidationResult, Validator
@@ -13,12 +14,43 @@ def expand_local_path(value: str) -> Path:
     return Path(os.path.expandvars(os.path.expanduser(value.strip()))).absolute()
 
 
+_NAME_MAX = 100
+
+
+def looks_like_path(value: str) -> bool:
+    value = value.strip()
+    return "/" in value or value.startswith("~")
+
+
+def normalize_mount_name(value: str) -> str:
+    """Turn free text — including a path like ~/Data/projects/app — into a
+    name usable as a systemd unit instance, config file and directory name.
+
+    The home prefix is dropped, path separators and other unsupported
+    characters become "-", and leading dots/dashes are stripped:
+    "~/projects/example.org/app" → "projects-example.org-app".
+    """
+    name = value.strip()
+    home = str(Path.home())
+    if name in ("~", home):
+        name = Path(home).name
+    elif name.startswith("~/"):
+        name = name[2:]
+    elif name.startswith(home + "/"):
+        name = name[len(home) + 1:]
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", name)
+    name = re.sub(r"-{2,}", "-", name).strip("-.")
+    return name[:_NAME_MAX].rstrip("-.")
+
+
 class MountNameValidator(Validator):
+    """Any text that normalizes to a non-empty mount name."""
+
     def validate(self, value: str) -> ValidationResult:
-        if not value:
+        if not value.strip():
             return self.failure("Required")
-        if any(c in value for c in (" ", "\t", "/")):
-            return self.failure("No spaces or slashes")
+        if not normalize_mount_name(value):
+            return self.failure("Needs at least one letter or digit")
         return self.success()
 
 

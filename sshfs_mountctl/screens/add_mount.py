@@ -38,6 +38,8 @@ from ..validators import (
     OptionalPortValidator,
     PositiveIntValidator,
     expand_local_path,
+    looks_like_path,
+    normalize_mount_name,
 )
 from .remote_browser import RemotePathBrowserScreen
 
@@ -52,6 +54,10 @@ class AddMountScreen(Screen):
         self._edit_mode = edit_mode
         self._source_enabled = source_enabled
         self._mp_touched = edit_mode  # don't auto-fill mountpoint when editing
+        self._lp_touched = bool(source and source.local_path)
+        # Name derived from the directory; it follows the export directory
+        # until the user types a name of their own
+        self._auto_name = self._derive_name(source) if (source and not edit_mode) else ""
         self._hc_touched = source is not None
         self._hc_port_touched = source is not None
         logger.debug("AddMountScreen.__init__: clone=%s edit=%s enabled=%s",
@@ -71,10 +77,11 @@ class AddMountScreen(Screen):
                 yield Label(f"Cloning from:  {s.name}", classes="clone-banner")
 
             yield Label("Mount name", classes="field-label")
-            yield Input(value=s.name if (s and self._edit_mode) else "",
-                        placeholder="e.g. myserver, media, backup",
+            yield Input(value=s.name if (s and self._edit_mode) else self._auto_name,
+                        placeholder="e.g. myserver, media, backup  (a path works too)",
                         id="f_name", validators=[MountNameValidator()],
                         disabled=self._edit_mode)
+            yield Label("", id="f_name_hint", classes="field-hint")
 
             yield Label("Reverse mount  (export a local directory and mount it on the remote)",
                         classes="field-label")
@@ -181,6 +188,10 @@ class AddMountScreen(Screen):
 
     def on_mount(self) -> None:
         logger.debug("AddMountScreen.on_mount")
+        self.query_one("#f_name_hint").display = False
+        if self._auto_name:
+            # Programmatic initial values don't emit Input.Changed
+            self._on_name_changed(self._auto_name)
         if self._edit_mode:
             self.query_one("#f_remote", Input).focus()
         else:
@@ -216,10 +227,11 @@ class AddMountScreen(Screen):
             self.query_one("#f_hc_port_group").display = event.value
 
     def on_input_changed(self, event: Input.Changed) -> None:
-        if event.input.id == "f_name" and not self._mp_touched:
-            new_mp = str(get_mount_root() / event.value) if event.value else ""
-            logger.debug("AddMountScreen: name changed → auto-fill mountpoint=%r", new_mp)
-            self.query_one("#f_mountpoint", Input).value = new_mp
+        if event.input.id == "f_name":
+            if not self._edit_mode:
+                self._on_name_changed(event.value)
+        elif event.input.id == "f_local_path":
+            self._follow_local_path(event.value)
         elif event.input.id == "f_remote" and not self._hc_touched:
             raw_host = parse_remote_host(event.value) if event.value else ""
             resolved = ssh_config_hostname(raw_host) if raw_host else ""
@@ -231,8 +243,49 @@ class AddMountScreen(Screen):
             if OptionalPortValidator().validate(port).is_valid:
                 self.query_one("#f_hc_port", Input).value = port
 
+    @staticmethod
+    def _derive_name(cfg: MountConfig) -> str:
+        """Automatic name: the export directory (reverse) or remote path."""
+        source = cfg.local_path if cfg.reverse else cfg.remote.partition(":")[2]
+        return normalize_mount_name(source)
+
+    def _follow_local_path(self, raw: str) -> None:
+        """Keep an automatic name in step with the export directory."""
+        if self._edit_mode:
+            return
+        name_input = self.query_one("#f_name", Input)
+        if name_input.value != self._auto_name:
+            return  # the user typed their own name
+        new = normalize_mount_name(raw)
+        if new and new != self._auto_name:
+            self._auto_name = new
+            name_input.value = new
+
+    def _on_name_changed(self, raw: str) -> None:
+        name = normalize_mount_name(raw)
+        hint = self.query_one("#f_name_hint", Label)
+        duplicate = bool(name) and conf_for(name).exists()
+        if duplicate:
+            text = f"⚠ a mount named '{name}' already exists — choose another name"
+        elif name and name != raw.strip():
+            text = f"→ saved as: {name}"
+        else:
+            text = ""
+        hint.update(text)
+        hint.set_class(duplicate, "-error")
+        hint.display = bool(text)
+        if not self._mp_touched:
+            new_mp = str(get_mount_root() / name) if name else ""
+            logger.debug("AddMountScreen: name changed → auto-fill mountpoint=%r", new_mp)
+            self.query_one("#f_mountpoint", Input).value = new_mp
+        if looks_like_path(raw) and not self._lp_touched:
+            # A path typed as the name is most likely the directory to export
+            self.query_one("#f_local_path", Input).value = raw.strip()
+
     def on_input_focus(self, event: Input.Focus) -> None:
-        if event.input.id == "f_mountpoint":
+        if event.input.id == "f_local_path":
+            self._lp_touched = True
+        elif event.input.id == "f_mountpoint":
             logger.debug("AddMountScreen: mountpoint focused → touched")
             self._mp_touched = True
         elif event.input.id == "f_hc_host":
@@ -311,7 +364,8 @@ class AddMountScreen(Screen):
         return int(raw) if raw and OptionalPortValidator().validate(raw).is_valid else 0
 
     def _submit(self) -> None:
-        name   = self._get("f_name") if not self._edit_mode else self._source.name
+        name   = (normalize_mount_name(self._get("f_name")) if not self._edit_mode
+                  else self._source.name)
         remote = self._get("f_remote")
         logger.debug("AddMountScreen._submit: name=%r remote=%r edit=%s", name, remote, self._edit_mode)
 
