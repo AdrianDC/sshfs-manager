@@ -277,15 +277,21 @@ def _cmd_status(name: str) -> None:
         mountpoint = (f"{cfg.local_path} (local, exported)  →  {cfg.remote} (remote)"
                       if cfg.reverse else cfg.mountpoint)
         mode = "reverse" if cfg.reverse else "forward"
+        port = str(cfg.ssh_port) if cfg.ssh_port else "default"
+        key = cfg.identity_file or "default / ssh-agent"
         group = cfg.group or "-"
     except Exception:
         remote = "?"
         mountpoint = "?"
         mode = "?"
+        port = "?"
+        key = "?"
         group = "-"
     print(f"name:       {name}")
     print(f"mode:       {mode}")
     print(f"remote:     {remote}")
+    print(f"ssh port:   {port}")
+    print(f"ssh key:    {key}")
     print(f"mountpoint: {mountpoint}")
     print(f"group:      {group}")
     print(f"enabled:    {'yes' if st.enabled else 'no'}")

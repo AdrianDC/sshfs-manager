@@ -31,6 +31,20 @@ class AbsolutePathValidator(Validator):
         return self.success()
 
 
+class OptionalPortValidator(Validator):
+    """Blank (use the default port) or an integer in 1–65535."""
+
+    def validate(self, value: str) -> ValidationResult:
+        if not value.strip():
+            return self.success()
+        try:
+            if 1 <= int(value) <= 65535:
+                return self.success()
+        except ValueError:
+            pass
+        return self.failure("Must be blank or a port number (1-65535)")
+
+
 class LocalDirValidator(Validator):
     """An existing local directory; ~, $VARS and relative paths are accepted."""
 
@@ -42,6 +56,20 @@ class LocalDirValidator(Validator):
             return self.failure(f"{path} does not exist")
         if not path.is_dir():
             return self.failure(f"{path} is not a directory")
+        return self.success()
+
+
+class OptionalKeyFileValidator(Validator):
+    """Blank (default keys / agent) or an existing private key file."""
+
+    def validate(self, value: str) -> ValidationResult:
+        if not value.strip():
+            return self.success()
+        path = expand_local_path(value)
+        if not path.is_file():
+            return self.failure(f"{path} is not a file")
+        if not os.access(path, os.R_OK):
+            return self.failure(f"{path} is not readable")
         return self.success()
 
 

@@ -238,6 +238,8 @@ def parse_conf(path: Path) -> MountConfig:
         name=data.get("NAME", ""),
         remote=data.get("REMOTE", ""),
         mountpoint=data.get("MOUNTPOINT", ""),
+        ssh_port=int(data.get("SSH_PORT") or 0),
+        identity_file=data.get("IDENTITY_FILE", ""),
         retry_secs=int(data.get("RETRY_SECS", 120)),
         connect_timeout=int(data.get("CONNECT_TIMEOUT", 10)),
         sshfs_opts=data.get("SSHFS_OPTS",
@@ -266,6 +268,10 @@ def write_conf(cfg: MountConfig) -> None:
         f.write(f'NAME="{cfg.name}"\n')
         f.write(f'REMOTE="{cfg.remote}"\n')
         f.write(f'MOUNTPOINT="{cfg.mountpoint}"\n')
+        if cfg.ssh_port:
+            f.write(f'SSH_PORT={cfg.ssh_port}\n')
+        if cfg.identity_file:
+            f.write(f'IDENTITY_FILE="{cfg.identity_file}"\n')
         f.write(f'RETRY_SECS={cfg.retry_secs}\n')
         f.write(f'CONNECT_TIMEOUT={cfg.connect_timeout}\n')
         f.write(f'SSHFS_OPTS="{cfg.sshfs_opts}"\n')
@@ -394,14 +400,31 @@ def ssh_config_hosts() -> list[str]:
     return hosts
 
 
-def test_ssh_connection(host: str, timeout: int = 5) -> tuple[bool, str]:
+def ssh_conn_args(port: int = 0, identity_file: str = "") -> list[str]:
+    """Return ssh arguments for a custom port and/or a dedicated key.
+
+    With a key, IdentitiesOnly keeps ssh from offering agent/default keys
+    first (which can trip the server's MaxAuthTries).
+    """
+    args: list[str] = []
+    if port:
+        args += ["-p", str(port)]
+    if identity_file:
+        args += ["-i", identity_file, "-o", "IdentitiesOnly=yes"]
+    return args
+
+
+def test_ssh_connection(host: str, timeout: int = 5, port: int = 0,
+                        identity_file: str = "") -> tuple[bool, str]:
     """Run a quick SSH connectivity check. Returns (success, message)."""
-    logger.debug("test_ssh_connection(%r, timeout=%d)", host, timeout)
+    logger.debug("test_ssh_connection(%r, timeout=%d, port=%d, key=%r)",
+                 host, timeout, port, identity_file)
     cmd = [
         "ssh",
         "-o", "BatchMode=yes",
         "-o", f"ConnectTimeout={timeout}",
         "-o", "StrictHostKeyChecking=accept-new",
+        *ssh_conn_args(port, identity_file),
         host, "true",
     ]
     try:

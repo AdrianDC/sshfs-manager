@@ -148,6 +148,8 @@ The service uses `Restart=always` so systemd keeps the watchdog alive across fai
 NAME="media"
 REMOTE="user@host:/srv/media"
 MOUNTPOINT="/sshfs/media"
+SSH_PORT=2222                  # optional; omit for the default / ~/.ssh/config
+IDENTITY_FILE="/home/me/.ssh/id_ed25519_sshfs"  # optional; omit for default keys / ssh-agent
 RETRY_SECS=120
 CONNECT_TIMEOUT=10
 SSHFS_OPTS="reconnect,ServerAliveInterval=15,ServerAliveCountMax=3,cache=no"
@@ -211,6 +213,17 @@ re-established after `RETRY_SECS`.
 ## SSH keys
 
 SSH key authentication is required for unattended mounting. The watchdog runs non-interactively and cannot prompt for passwords.
+
+The watchdog runs as a systemd user service, so it does not see your terminal's
+`SSH_AUTH_SOCK`: keys that only live in an ssh-agent (or need a passphrase) will
+fail with `Permission denied (publickey)`. Either set a dedicated passphrase-less
+key per mount in the **SSH key** field (`IDENTITY_FILE`), or point the service at
+your agent with a drop-in (`systemctl --user edit sshfs-watchdog@.service`):
+
+```ini
+[Service]
+Environment=SSH_AUTH_SOCK=%t/ssh-agent.socket
+```
 
 ```bash
 ssh-keygen -t ed25519

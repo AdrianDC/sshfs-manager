@@ -34,6 +34,8 @@ from ..validators import (
     AbsolutePathValidator,
     LocalDirValidator,
     MountNameValidator,
+    OptionalKeyFileValidator,
+    OptionalPortValidator,
     PositiveIntValidator,
     expand_local_path,
 )
@@ -51,6 +53,7 @@ class AddMountScreen(Screen):
         self._source_enabled = source_enabled
         self._mp_touched = edit_mode  # don't auto-fill mountpoint when editing
         self._hc_touched = source is not None
+        self._hc_port_touched = source is not None
         logger.debug("AddMountScreen.__init__: clone=%s edit=%s enabled=%s",
                      source.name if source else None, edit_mode, source_enabled)
 
@@ -82,6 +85,16 @@ class AddMountScreen(Screen):
             yield Input(value=s.remote if s else "",
                         placeholder="e.g. myserver:/srv/media",
                         id="f_remote", suggester=host_suggester)
+            yield Label("SSH port  (blank = default / ~/.ssh/config)", classes="field-label")
+            yield Input(value=str(s.ssh_port) if (s and s.ssh_port) else "",
+                        placeholder="22", id="f_ssh_port",
+                        validators=[OptionalPortValidator()])
+
+            yield Label("SSH key  (blank = default keys / ssh-agent)", classes="field-label")
+            yield Input(value=s.identity_file if s else "",
+                        placeholder="e.g. ~/.ssh/id_ed25519_sshfs", id="f_ssh_key",
+                        validators=[OptionalKeyFileValidator()])
+
             with Horizontal(classes="inline-buttons"):
                 yield Button("Test connection", id="btn_test_ssh", variant="default")
                 yield Button("Browse remote…", id="btn_browse_remote", variant="default")
@@ -212,6 +225,11 @@ class AddMountScreen(Screen):
             resolved = ssh_config_hostname(raw_host) if raw_host else ""
             logger.debug("AddMountScreen: remote changed → auto-fill hc_host=%r", resolved)
             self.query_one("#f_hc_host", Input).value = resolved
+        elif event.input.id == "f_ssh_port" and not self._hc_port_touched:
+            # Keep the TCP health check pointed at the SSH port by default
+            port = event.value.strip() or "22"
+            if OptionalPortValidator().validate(port).is_valid:
+                self.query_one("#f_hc_port", Input).value = port
 
     def on_input_focus(self, event: Input.Focus) -> None:
         if event.input.id == "f_mountpoint":
@@ -220,6 +238,8 @@ class AddMountScreen(Screen):
         elif event.input.id == "f_hc_host":
             logger.debug("AddMountScreen: hc_host focused → touched")
             self._hc_touched = True
+        elif event.input.id == "f_hc_port":
+            self._hc_port_touched = True
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         logger.debug("AddMountScreen.on_button_pressed: %r", event.button.id)
@@ -242,7 +262,7 @@ class AddMountScreen(Screen):
         result_label.update("Testing…")
         result_label.styles.color = "yellow"
         logger.debug("AddMountScreen: testing SSH connection to %r", host)
-        self._test_ssh(host)
+        self._test_ssh(host, self._ssh_port(), self._ssh_key())
 
     def _run_remote_browse(self) -> None:
         remote = self.query_one("#f_remote", Input).value.strip()
@@ -271,10 +291,24 @@ class AddMountScreen(Screen):
             logger.debug("AddMountScreen: browser returned %r → remote=%r", path, new_remote)
             self.query_one("#f_remote", Input).value = new_remote
 
-        self.app.push_screen(RemotePathBrowserScreen(user_host, initial), _on_browse_result)
+        self.app.push_screen(RemotePathBrowserScreen(user_host, initial, self._ssh_port(),
+                                                   self._ssh_key()), _on_browse_result)
 
     def _get(self, field_id: str) -> str:
         return self.query_one(f"#{field_id}", Input).value.strip()
+
+    def _ssh_key(self) -> str:
+        """Absolute path of the SSH key from the form, "" when blank or invalid."""
+        raw = self._get("f_ssh_key")
+        if not raw or not OptionalKeyFileValidator().validate(raw).is_valid:
+            return ""
+        # Store an absolute path: the watchdog runs under systemd, not in this shell
+        return str(expand_local_path(raw))
+
+    def _ssh_port(self) -> int:
+        """SSH port from the form, 0 when blank or invalid (= default)."""
+        raw = self._get("f_ssh_port")
+        return int(raw) if raw and OptionalPortValidator().validate(raw).is_valid else 0
 
     def _submit(self) -> None:
         name   = self._get("f_name") if not self._edit_mode else self._source.name
@@ -286,6 +320,14 @@ class AddMountScreen(Screen):
             return
         if not self._edit_mode and conf_for(name).exists():
             self.app.notify(f"Mount '{name}' already exists", severity="error")
+            return
+
+        if not OptionalPortValidator().validate(self._get("f_ssh_port")).is_valid:
+            self.app.notify("SSH port must be blank or 1-65535", severity="error")
+            return
+        key_check = OptionalKeyFileValidator().validate(self._get("f_ssh_key"))
+        if not key_check.is_valid:
+            self.app.notify(f"SSH key: {key_check.failure_descriptions[0]}", severity="error")
             return
 
         reverse    = self.query_one("#f_reverse", Switch).value
@@ -312,6 +354,8 @@ class AddMountScreen(Screen):
             name=name,
             remote=remote,
             mountpoint=mountpoint,
+            ssh_port=self._ssh_port(),
+            identity_file=self._ssh_key(),
             retry_secs=int(self._get("f_retry") or "120"),
             connect_timeout=int(self._get("f_timeout") or "10"),
             sshfs_opts=self._get("f_opts") or
@@ -336,8 +380,8 @@ class AddMountScreen(Screen):
             self._create(cfg, action_after)
 
     @work(thread=True)
-    def _test_ssh(self, host: str) -> None:
-        ok, msg = test_ssh_connection(host)
+    def _test_ssh(self, host: str, port: int = 0, identity_file: str = "") -> None:
+        ok, msg = test_ssh_connection(host, port=port, identity_file=identity_file)
         logger.debug("AddMountScreen._test_ssh(%r): ok=%s msg=%r", host, ok, msg)
 
         def update() -> None:

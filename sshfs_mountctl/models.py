@@ -10,6 +10,8 @@ class MountConfig:
     name: str
     remote: str
     mountpoint: str
+    ssh_port: int = 0                # 0 = default (22 or ~/.ssh/config)
+    identity_file: str = ""          # "" = default keys / ssh-agent
     retry_secs: int = 120
     connect_timeout: int = 10
     sshfs_opts: str = "reconnect,ServerAliveInterval=15,ServerAliveCountMax=3,cache=no"

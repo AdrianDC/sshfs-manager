@@ -21,6 +21,20 @@ case "${REVERSE,,}" in
   *)             : "${MOUNTPOINT:?missing MOUNTPOINT}" ;;
 esac
 MOUNTPOINT="${MOUNTPOINT:-}"
+SSH_PORT="${SSH_PORT:-}"
+IDENTITY_FILE="${IDENTITY_FILE:-}"
+# shellcheck disable=SC2088  # matching a literal ~/ prefix
+if [[ "$IDENTITY_FILE" == "~/"* ]]; then
+  IDENTITY_FILE="${HOME}/${IDENTITY_FILE#\~/}"
+fi
+if [[ -n "$IDENTITY_FILE" && ! -r "$IDENTITY_FILE" ]]; then
+  echo "IDENTITY_FILE '$IDENTITY_FILE' is not readable" >&2
+  exit 2
+fi
+if [[ -n "$SSH_PORT" && ! "$SSH_PORT" =~ ^[0-9]+$ ]]; then
+  echo "invalid SSH_PORT '$SSH_PORT'" >&2
+  exit 2
+fi
 RETRY_SECS="${RETRY_SECS:-120}"
 CONNECT_TIMEOUT="${CONNECT_TIMEOUT:-10}"
 SSHFS_OPTS="${SSHFS_OPTS:-reconnect,ServerAliveInterval=15,ServerAliveCountMax=3,cache=no}"
@@ -233,6 +247,12 @@ run_reverse() {
   # port= becomes ssh -p, connection-related sshfs options are meaningless in
   # passive mode, and everything else is passed to the remote sshfs.
   ssh_args=(-T -x -a -o BatchMode=yes -o "ConnectTimeout=${CONNECT_TIMEOUT}")
+  if [[ -n "$SSH_PORT" ]]; then
+    ssh_args+=(-p "$SSH_PORT")
+  fi
+  if [[ -n "$IDENTITY_FILE" ]]; then
+    ssh_args+=(-i "$IDENTITY_FILE" -o IdentitiesOnly=yes)
+  fi
   remote_opts="passive,idmap=user"
   IFS=',' read -ra parts <<< "$SSHFS_OPTS"
   for o in "${parts[@]}"; do
@@ -343,6 +363,11 @@ fi
 
 # ── Forward mount ────────────────────────────────────────────────────────────────
 
+key_opts=()
+if [[ -n "$IDENTITY_FILE" ]]; then
+  key_opts=(-o "IdentityFile=${IDENTITY_FILE}" -o IdentitiesOnly=yes)
+fi
+
 /usr/bin/fusermount3 -uz "$MOUNTPOINT" >/dev/null 2>&1 || true
 mkdir -p "$MOUNTPOINT"
 
@@ -400,6 +425,8 @@ while true; do
   consecutive_failures=0
   log "mounting $REMOTE -> $MOUNTPOINT"
   /usr/bin/sshfs "$REMOTE" "$MOUNTPOINT" \
+    ${SSH_PORT:+-p "$SSH_PORT"} \
+    "${key_opts[@]}" \
     -o "ConnectTimeout=${CONNECT_TIMEOUT},${SSHFS_OPTS}" \
     -o "idmap=user,uid=$(id -u),gid=$(id -g),umask=022" || true
   if /usr/bin/mountpoint -q "$MOUNTPOINT"; then
