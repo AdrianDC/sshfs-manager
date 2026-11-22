@@ -21,6 +21,16 @@ class MountConfig:
     ping_timeout: int = 2
     notifications_enabled: bool = False
     group: str = ""
+    # Reverse mount: export local_path to the remote and mount it there at the
+    # path part of `remote`. `mountpoint` is unused (empty) for reverse mounts.
+    reverse: bool = False
+    local_path: str = ""
+
+    def target_label(self) -> str:
+        """Human-readable description of what is mounted where."""
+        if self.reverse:
+            return f"{self.local_path} ⇒ {self.remote}"
+        return self.remote
 
 
 @dataclass

@@ -214,7 +214,7 @@ def _cmd_list_group(group: str) -> None:
         st = get_mount_status(name)
         try:
             cfg = parse_conf(conf_for(name))
-            remote = cfg.remote
+            remote = cfg.target_label()
         except Exception:
             remote = "?"
         enabled = "enabled " if st.enabled else "disabled"
@@ -254,7 +254,7 @@ def _cmd_list() -> None:
         st = get_mount_status(name)
         try:
             cfg = parse_conf(conf_for(name))
-            remote = cfg.remote
+            remote = cfg.target_label()
             group = cfg.group or "-"
         except Exception:
             remote = "?"
@@ -274,13 +274,17 @@ def _cmd_status(name: str) -> None:
     try:
         cfg = parse_conf(conf_for(name))
         remote = cfg.remote
-        mountpoint = cfg.mountpoint
+        mountpoint = (f"{cfg.local_path} (local, exported)  →  {cfg.remote} (remote)"
+                      if cfg.reverse else cfg.mountpoint)
+        mode = "reverse" if cfg.reverse else "forward"
         group = cfg.group or "-"
     except Exception:
         remote = "?"
         mountpoint = "?"
+        mode = "?"
         group = "-"
     print(f"name:       {name}")
+    print(f"mode:       {mode}")
     print(f"remote:     {remote}")
     print(f"mountpoint: {mountpoint}")
     print(f"group:      {group}")

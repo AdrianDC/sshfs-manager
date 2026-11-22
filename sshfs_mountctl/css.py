@@ -85,6 +85,11 @@ SettingsScreen VerticalScroll {
     color: $text-muted;
 }
 
+/* Show/hide wrappers in the add-mount form must size to their content */
+#f_mountpoint_group, #f_local_path_group {
+    height: auto;
+}
+
 .healthcheck-group {
     height: auto;
     padding-left: 2;
@@ -110,6 +115,11 @@ Switch {
     margin: 0;
     border: none;
     background: transparent;
+}
+
+/* With the border gone, Textual's default focus indicator disappears */
+Switch:focus {
+    background: $accent 50%;
 }
 
 MountSelectorScreen > Vertical {

@@ -20,6 +20,7 @@ from ..system import (
     list_groups,
     mp_for,
     parse_remote_host,
+    remove_local_link,
     reload_user_daemon,
     ssh_config_hostname,
     ssh_config_hosts,
@@ -29,7 +30,13 @@ from ..system import (
     write_conf,
     unmount,
 )
-from ..validators import AbsolutePathValidator, MountNameValidator, PositiveIntValidator
+from ..validators import (
+    AbsolutePathValidator,
+    LocalDirValidator,
+    MountNameValidator,
+    PositiveIntValidator,
+    expand_local_path,
+)
 from .remote_browser import RemotePathBrowserScreen
 
 
@@ -66,7 +73,12 @@ class AddMountScreen(Screen):
                         id="f_name", validators=[MountNameValidator()],
                         disabled=self._edit_mode)
 
-            yield Label("Remote  (user@host:/path)", classes="field-label")
+            yield Label("Reverse mount  (export a local directory and mount it on the remote)",
+                        classes="field-label")
+            yield Switch(value=s.reverse if s else False, id="f_reverse")
+
+            yield Label(self._remote_label(s.reverse if s else False),
+                        id="f_remote_label", classes="field-label")
             yield Input(value=s.remote if s else "",
                         placeholder="e.g. myserver:/srv/media",
                         id="f_remote", suggester=host_suggester)
@@ -75,10 +87,17 @@ class AddMountScreen(Screen):
                 yield Button("Browse remote…", id="btn_browse_remote", variant="default")
             yield Label("", id="ssh-test-result", classes="ssh-test-result")
 
-            yield Label("Local mountpoint", classes="field-label")
-            yield Input(value=s.mountpoint if (s and self._edit_mode) else "",
-                        placeholder=f"{get_mount_root()}/<name>",
-                        id="f_mountpoint", validators=[AbsolutePathValidator()])
+            with Vertical(id="f_mountpoint_group"):
+                yield Label("Local mountpoint", classes="field-label")
+                yield Input(value=s.mountpoint if (s and self._edit_mode) else "",
+                            placeholder=f"{get_mount_root()}/<name>",
+                            id="f_mountpoint", validators=[AbsolutePathValidator()])
+
+            with Vertical(id="f_local_path_group"):
+                yield Label("Local directory to export", classes="field-label")
+                yield Input(value=s.local_path if s else "",
+                            placeholder="e.g. ~/projects or /home/me/projects",
+                            id="f_local_path", validators=[LocalDirValidator()])
 
             yield Label("Retry interval (seconds)", classes="field-label")
             yield Input(value=str(s.retry_secs) if s else "120",
@@ -159,9 +178,24 @@ class AddMountScreen(Screen):
         # TCP port field hidden unless TCP mode is on
         tcp_on = self._source.healthcheck_mode == "tcp" if self._source else False
         self.query_one("#f_hc_port_group").display = tcp_on
+        self._apply_reverse(self._source.reverse if self._source else False)
+
+    @staticmethod
+    def _remote_label(reverse: bool) -> str:
+        if reverse:
+            return "Remote mountpoint  (user@host:/path — where the export appears)"
+        return "Remote  (user@host:/path)"
+
+    def _apply_reverse(self, reverse: bool) -> None:
+        self.query_one("#f_mountpoint_group").display = not reverse
+        self.query_one("#f_local_path_group").display = reverse
+        self.query_one("#f_remote_label", Label).update(self._remote_label(reverse))
 
     def on_switch_changed(self, event: Switch.Changed) -> None:
-        if event.switch.id == "f_hc_enabled":
+        if event.switch.id == "f_reverse":
+            logger.debug("AddMountScreen: reverse switch → %s", event.value)
+            self._apply_reverse(event.value)
+        elif event.switch.id == "f_hc_enabled":
             logger.debug("AddMountScreen: healthcheck switch → %s", event.value)
             self.query_one("#hc_group").display = event.value
         elif event.switch.id == "f_hc_tcp":
@@ -254,7 +288,24 @@ class AddMountScreen(Screen):
             self.app.notify(f"Mount '{name}' already exists", severity="error")
             return
 
-        mountpoint = self._get("f_mountpoint") or str(get_mount_root() / name)
+        reverse    = self.query_one("#f_reverse", Switch).value
+        local_path = ""
+        if reverse:
+            if ":" not in remote or not remote.split(":", 1)[1]:
+                self.app.notify("Remote must be user@host:/path for reverse mounts",
+                                severity="error")
+                return
+            raw = self._get("f_local_path")
+            result = LocalDirValidator().validate(raw)
+            if not result.is_valid:
+                self.app.notify(f"Local directory to export: {result.failure_descriptions[0]}",
+                                severity="error")
+                return
+            # Store an absolute path: the watchdog runs under systemd, not in this shell
+            local_path = str(expand_local_path(raw))
+            mountpoint = ""
+        else:
+            mountpoint = self._get("f_mountpoint") or str(get_mount_root() / name)
         hc_host    = self._get("f_hc_host") or ssh_config_hostname(parse_remote_host(remote))
 
         cfg = MountConfig(
@@ -273,6 +324,8 @@ class AddMountScreen(Screen):
             ping_timeout=int(self._get("f_hc_ping") or "2"),
             notifications_enabled=self.query_one("#f_notifications", Switch).value,
             group=self._get("f_group"),
+            reverse=reverse,
+            local_path=local_path,
         )
         action_after = self.query_one("#f_enable_after", Switch).value
         if self._edit_mode:
@@ -298,10 +351,11 @@ class AddMountScreen(Screen):
     def _create(self, cfg: MountConfig, enable_after: bool) -> None:
         logger.debug("AddMountScreen._create: name=%r enable_after=%s", cfg.name, enable_after)
         try:
-            Path(cfg.mountpoint).mkdir(parents=True, exist_ok=True)
             write_conf(cfg)
-            mp_for(cfg.name).write_text(cfg.mountpoint + "\n")
-            ensure_local_link(cfg.name, cfg.mountpoint)
+            if not cfg.reverse:
+                Path(cfg.mountpoint).mkdir(parents=True, exist_ok=True)
+                mp_for(cfg.name).write_text(cfg.mountpoint + "\n")
+                ensure_local_link(cfg.name, cfg.mountpoint)
             reload_user_daemon()
 
             if enable_after:
@@ -330,10 +384,15 @@ class AddMountScreen(Screen):
                 logger.debug("  mountpoint changed: %r → %r", old_mountpoint, cfg.mountpoint)
                 systemctl_user("stop", unit_for(cfg.name))
                 unmount(old_mountpoint)
-            Path(cfg.mountpoint).mkdir(parents=True, exist_ok=True)
+                if cfg.reverse:
+                    # Switched from forward to reverse: drop the local mount artefacts
+                    remove_local_link(cfg.name, old_mountpoint)
+                    mp_for(cfg.name).unlink(missing_ok=True)
             write_conf(cfg)
-            mp_for(cfg.name).write_text(cfg.mountpoint + "\n")
-            ensure_local_link(cfg.name, cfg.mountpoint)
+            if not cfg.reverse:
+                Path(cfg.mountpoint).mkdir(parents=True, exist_ok=True)
+                mp_for(cfg.name).write_text(cfg.mountpoint + "\n")
+                ensure_local_link(cfg.name, cfg.mountpoint)
             reload_user_daemon()
 
             if restart:

@@ -17,6 +17,7 @@ from .constants import (
     LOCAL_LINK_DIR,
     MOUNT_ROOT,
     MOUNTS_DIR,
+    RUNTIME_DIR,
     HOME,
 )
 from .logging_ import logger
@@ -249,6 +250,8 @@ def parse_conf(path: Path) -> MountConfig:
         ping_timeout=int(data.get("PING_TIMEOUT", 2)),
         notifications_enabled=data.get("NOTIFICATIONS_ENABLED", "0") == "1",
         group=data.get("GROUP", ""),
+        reverse=data.get("REVERSE", "0") == "1",
+        local_path=data.get("LOCAL_PATH", ""),
     )
     logger.debug("  → name=%r remote=%r mountpoint=%r hc_enabled=%s",
                  cfg.name, cfg.remote, cfg.mountpoint, cfg.healthcheck_enabled)
@@ -275,6 +278,9 @@ def write_conf(cfg: MountConfig) -> None:
         f.write(f'NOTIFICATIONS_ENABLED={1 if cfg.notifications_enabled else 0}\n')
         if cfg.group:
             f.write(f'GROUP="{cfg.group}"\n')
+        if cfg.reverse:
+            f.write('REVERSE=1\n')
+            f.write(f'LOCAL_PATH="{cfg.local_path}"\n')
     logger.debug("  → written ok")
 
 
@@ -284,6 +290,10 @@ def list_mount_names() -> list[str]:
                    if p.name != SETTINGS_FILE.name)
     logger.debug("list_mount_names → %s", names)
     return names
+
+
+def reverse_state_file(name: str) -> Path:
+    return RUNTIME_DIR / f"{name}.mounted"
 
 
 def get_mount_status(name: str) -> MountStatus:
@@ -297,7 +307,12 @@ def get_mount_status(name: str) -> MountStatus:
         st.service_state = "active"
     try:
         cfg = parse_conf(conf_for(name))
-        st.mounted = is_mounted(cfg.mountpoint)
+        if cfg.reverse:
+            # The watchdog keeps this file only while the remote mount is up
+            st.mounted = (st.service_state == "active"
+                          and reverse_state_file(name).exists())
+        else:
+            st.mounted = is_mounted(cfg.mountpoint)
     except Exception as exc:
         logger.debug("  could not check mounted state: %s", exc)
     logger.debug("  → enabled=%s mounted=%s state=%r",
@@ -464,9 +479,10 @@ def enable_mount_by_name(name: str) -> None:
     logger.debug("enable_mount_by_name(%r)", name)
     unit = unit_for(name)
     cfg = parse_conf(conf_for(name))
-    Path(cfg.mountpoint).mkdir(parents=True, exist_ok=True)
-    ensure_local_link(name, cfg.mountpoint)
-    mp_for(name).write_text(cfg.mountpoint + "\n")
+    if not cfg.reverse:
+        Path(cfg.mountpoint).mkdir(parents=True, exist_ok=True)
+        ensure_local_link(name, cfg.mountpoint)
+        mp_for(name).write_text(cfg.mountpoint + "\n")
     systemctl_user("enable", "--now", unit)
 
 

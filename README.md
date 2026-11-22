@@ -22,6 +22,7 @@ Built with Python and [Textual](https://github.com/Textualize/textual).
 - Resolves SSH aliases to real hostnames for health check pings
 - Configurable symlink folder and mount root
 - Systemd user service per mount — mounts survive reboots and reconnect automatically
+- Reverse mounts — export a local directory and mount it on the remote host (see below)
 
 ## Requirements
 
@@ -169,6 +170,43 @@ For a mount named `media`:
 | `~/.config/sshfs-mounts/media.mountpoint` | Stored mountpoint path |
 | `/sshfs/media` | Mount directory |
 | `~/Mounts/media` | Convenience symlink |
+
+## Reverse mounts
+
+A reverse mount exports a **local** directory and mounts it **on the remote host** —
+useful when the remote can't reach you (NAT, firewall, laptop on the move) or
+shouldn't hold credentials for your machine.
+
+Enable *Reverse mount* in the add/edit form, then set:
+
+- **Remote mountpoint** — `user@host:/path` where the directory should appear on the remote
+- **Local directory to export** — the local path to share
+
+Under the hood the watchdog pipes the local `sftp-server` over a single outbound
+`ssh` connection into `sshfs -o passive` running on the remote — no tunnel and no
+SSH access back to this machine is needed. The config gains two keys:
+
+```bash
+REVERSE=1
+LOCAL_PATH="/home/me/projects"
+REMOTE="user@host:/home/user/laptop"   # mountpoint on the remote
+MOUNTPOINT=""                          # unused for reverse mounts
+SFTP_SERVER="/usr/lib/ssh/sftp-server" # optional, auto-detected
+```
+
+`SSHFS_OPTS` is split automatically: capitalised keys (`ServerAliveInterval=15`,
+`IdentityFile=…`) go to the outer `ssh`, `port=N` becomes `ssh -p N`,
+connection options like `reconnect` are dropped, and the rest (`cache=no`, `ro`,
+`allow_other`, …) are passed to the remote `sshfs`.
+
+Requirements:
+
+- **Local:** `sftp-server` (part of `openssh-server` / `openssh-sftp-server`; the
+  SSH daemon itself doesn't need to run)
+- **Remote:** `sshfs` and FUSE
+
+The remote mount is torn down when the service stops or the connection drops, and
+re-established after `RETRY_SECS`.
 
 ## SSH keys
 
